@@ -1,6 +1,6 @@
 package com.example.myapplication
 
-import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -9,7 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -41,7 +41,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun MainScreen() {
     val context = LocalContext.current
@@ -50,14 +50,14 @@ fun MainScreen() {
     var hasPermission by remember { mutableStateOf(false) }
     var isRefreshing by remember { mutableStateOf(false) }
 
-    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
-        Manifest.permission.READ_MEDIA_IMAGES
-    else
-        Manifest.permission.READ_EXTERNAL_STORAGE
+    // Selection state
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
 
-    val launcher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted -> hasPermission = granted }
+    val permission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+        android.Manifest.permission.READ_MEDIA_IMAGES
+    else
+        android.Manifest.permission.READ_EXTERNAL_STORAGE
 
     suspend fun loadImages() {
         withContext(Dispatchers.IO) {
@@ -65,11 +65,25 @@ fun MainScreen() {
         }
     }
 
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted -> hasPermission = granted }
+
+    val trashLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            selectedIds = emptySet()
+            isSelectionMode = false
+            scope.launch { loadImages() }
+        }
+    }
+
     LaunchedEffect(Unit) {
         hasPermission = ContextCompat.checkSelfPermission(
             context, permission
         ) == PackageManager.PERMISSION_GRANTED
-        if (!hasPermission) launcher.launch(permission)
+        if (!hasPermission) permissionLauncher.launch(permission)
     }
 
     LaunchedEffect(hasPermission) {
@@ -84,42 +98,142 @@ fun MainScreen() {
         ) {
             Text("Need photo permission to show recent images")
             Spacer(Modifier.height(16.dp))
-            Button(onClick = { launcher.launch(permission) }) {
+            Button(onClick = { permissionLauncher.launch(permission) }) {
                 Text("Grant permission")
             }
         }
     } else {
-        PullToRefreshBox(
-            isRefreshing = isRefreshing,
-            onRefresh = {
-                scope.launch {
-                    isRefreshing = true
-                    loadImages()
-                    isRefreshing = false
+        Column(modifier = Modifier.fillMaxSize()) {
+
+            // Selection-mode toolbar
+            if (isSelectionMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${selectedIds.size} selected")
+
+                    Row {
+                        TextButton(onClick = {
+                            isSelectionMode = false
+                            selectedIds = emptySet()
+                        }) {
+                            Text("Cancel")
+                        }
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            TextButton(
+                                enabled = selectedIds.isNotEmpty(),
+                                onClick = {
+                                    // Only MediaStore URIs are valid for createTrashRequest
+                                    val uris = images
+                                        .filter { selectedIds.contains(it.id) }
+                                        .map { it.uri }
+                                        .filter { it.authority == "media" }
+
+                                    if (uris.isNotEmpty()) {
+                                        try {
+                                            val request = android.provider.MediaStore
+                                                .createTrashRequest(
+                                                    context.contentResolver,
+                                                    uris,
+                                                    true
+                                                )
+                                            trashLauncher.launch(
+                                                androidx.activity.result.IntentSenderRequest
+                                                    .Builder(request.intentSender)
+                                                    .build()
+                                            )
+                                        } catch (e: Exception) {
+                                            // e.g. IllegalArgumentException for invalid URIs
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Move to Trash")
+                            }
+                        } else {
+                            Text(
+                                "Trash requires Android 11+",
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
+                    }
                 }
             }
-        ) {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(4.dp)
+
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    scope.launch {
+                        isRefreshing = true
+                        loadImages()
+                        isRefreshing = false
+                    }
+                }
             ) {
-                items(images, key = { it.id }) { image ->
-                    AsyncImage(
-                        model = image.uri,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .padding(2.dp)
-                            .aspectRatio(1f)
-                            .clickable {
-                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                    setDataAndType(image.uri, "image/*")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(4.dp)
+                ) {
+                    items(images, key = { it.id }) { image ->
+                        val isSelected = selectedIds.contains(image.id)
+
+                        Box {
+                            AsyncImage(
+                                model = image.uri,
+                                contentDescription = null,
+                                modifier = Modifier
+                                    .padding(2.dp)
+                                    .aspectRatio(1f)
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSelectionMode) {
+                                                selectedIds =
+                                                    if (selectedIds.contains(image.id))
+                                                        selectedIds - image.id
+                                                    else
+                                                        selectedIds + image.id
+                                            } else {
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(image.uri, "image/*")
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(intent)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            isSelectionMode = true
+                                            selectedIds = selectedIds + image.id
+                                        }
+                                    ),
+                                contentScale = ContentScale.Crop
+                            )
+
+                            if (isSelected) {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .padding(2.dp)
+                                ) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                                        modifier = Modifier.matchParentSize()
+                                    ) {}
+                                    Text(
+                                        "✓",
+                                        modifier = Modifier.align(Alignment.Center),
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
                                 }
-                                context.startActivity(intent)
-                            },
-                        contentScale = ContentScale.Crop
-                    )
+                            }
+                        }
+                    }
                 }
             }
         }
