@@ -1,8 +1,13 @@
 package com.example.myapplication
 
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -39,6 +44,24 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+private fun shareImages(context: Context, uris: List<Uri>) {
+    if (uris.isEmpty()) return
+    val intent = if (uris.size == 1) {
+        Intent(Intent.ACTION_SEND).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_STREAM, uris.first())
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    } else {
+        Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "image/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+    context.startActivity(Intent.createChooser(intent, "Share images"))
 }
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -103,7 +126,11 @@ fun MainScreen() {
             }
         }
     } else {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+        ) {
 
             // Selection-mode toolbar
             if (isSelectionMode) {
@@ -122,6 +149,20 @@ fun MainScreen() {
                             selectedIds = emptySet()
                         }) {
                             Text("Cancel")
+                        }
+
+                        TextButton(
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                val uris = images
+                                    .filter { selectedIds.contains(it.id) }
+                                    .map { it.uri }
+                                shareImages(context, uris)
+                                selectedIds = emptySet()
+                                isSelectionMode = false
+                            }
+                        ) {
+                            Text("Share")
                         }
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
